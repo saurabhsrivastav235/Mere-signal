@@ -1,0 +1,142 @@
+name: Signal
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "1,6,11,16,21,26,31,36,41,46,51,56 4-17 * * 1-5"
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    env:
+      ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+      ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
+      ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
+      ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      CHAT_ID: ${{ secrets.CHAT_ID }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install smartapi-python pyotp pandas requests logzero websocket-client pycryptodome
+      - run: |
+          cat > signal.py << 'PY'
+          import os, requests, pyotp, time, json, urllib.request
+          import pandas as pd
+          from datetime import datetime, timedelta
+          from SmartApi import SmartConnect
+
+          CHADHAI = {"CRUDEOIL":3, "NATURALGAS":3, "NIFTY":0,
+                     "BANKNIFTY":0, "FINNIFTY":2, "SENSEX":2}
+
+          def tg(msg):
+              requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
+                            data={"chat_id": os.environ["CHAT_ID"], "text": msg})
+
+          def find_token(name):
+              url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
+              data = json.loads(urllib.request.urlopen(url).read().decode())
+              today = datetime.now().date()
+              best = None
+              for r in data:
+                  if r["exch_seg"]=="MCX" and r["name"]==name and r["instrumenttype"]=="FUTCOM":
+                      exp = datetime.strptime(r["expiry"], "%d%b%Y").date()
+                      if exp >= today and (best is None or exp < best[0]):
+                          best = (exp, r["token"], r["symbol"])
+              return best
+
+          def get_df(obj, exchange, token):
+              to_d = datetime.now()
+              start = to_d - timedelta(days=10)
+              frames = []
+              while start < to_d:
+                  end = min(start + timedelta(days=5), to_d)
+                  p = {"exchange":exchange, "symboltoken":token, "interval":"FIVE_MINUTE",
+                       "fromdate":start.strftime("%Y-%m-%d %H:%M"),
+                       "todate":end.strftime("%Y-%m-%d %H:%M")}
+                  h = {"data": None}
+                  for koshish in range(4):
+                      try:
+                          h = obj.getCandleData(p)
+                          break
+                      except Exception:
+                          time.sleep(5)
+                  if h["data"]:
+                      frames.append(pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"]))
+                  start = end
+                  time.sleep(1.2)
+              df = pd.concat(frames, ignore_index=True)
+              df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
+              df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
+              return df
+
+          def indicators(df):
+              df["ema9"] = df["close"].ewm(span=9, adjust=False).mean()
+              df["ema26"] = df["close"].ewm(span=26, adjust=False).mean()
+              d = df["close"].diff()
+              gain = d.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+              loss = (-d.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
+              df["rsi"] = 100 - (100/(1+gain/loss))
+              up, down = df["high"].diff(), -df["low"].diff()
+              pdm = ((up>down)&(up>0))*up
+              mdm = ((down>up)&(down>0))*down
+              tr = pd.concat([df["high"]-df["low"], (df["high"]-df["close"].shift()).abs(),
+                              (df["low"]-df["close"].shift()).abs()], axis=1).max(axis=1)
+              atr = tr.ewm(alpha=1/14, adjust=False).mean()
+              df["pdi"] = 100*pdm.ewm(alpha=1/14, adjust=False).mean()/atr
+              df["mdi"] = 100*mdm.ewm(alpha=1/14, adjust=False).mean()/atr
+              dx = 100*(df["pdi"]-df["mdi"]).abs()/(df["pdi"]+df["mdi"])
+              df["adx"] = dx.ewm(alpha=1/14, adjust=False).mean()
+              return df
+
+          def check(obj, name, exchange, token):
+              chadhai = CHADHAI[name]
+              df = indicators(get_df(obj, exchange, token))
+              df = df.iloc[:-1].reset_index(drop=True)
+              state = None
+              signal = None
+              for i in range(2, len(df)):
+                  b, p1, p2 = df.iloc[i], df.iloc[i-1], df.iloc[i-2]
+                  adx_rising = b["adx"] > p1["adx"] > p2["adx"] and b["adx"]-p2["adx"] >= chadhai
+                  call_ok = b["ema9"]>b["ema26"] and b["rsi"]>60 and b["pdi"]>b["adx"]>b["mdi"] and adx_rising
+                  put_ok = b["ema9"]<b["ema26"] and b["rsi"]<40 and b["mdi"]>b["adx"]>b["pdi"] and adx_rising
+                  sig = None
+                  if call_ok and state != "CALL":
+                      sig = "CALL"
+                  elif put_ok and state != "PUT":
+                      sig = "PUT"
+                  if sig:
+                      state = sig
+                      if i == len(df)-1:
+                          signal = (sig, b)
+              return signal, df.iloc[-1]
+
+          try:
+              obj = SmartConnect(api_key=os.environ["ANGEL_API_KEY"])
+              data = obj.generateSession(os.environ["ANGEL_CLIENT_ID"], os.environ["ANGEL_PASSWORD"],
+                                         pyotp.TOTP(os.environ["ANGEL_TOTP_SECRET"]).now())
+              if not data.get("status"):
+                  raise Exception(f"Login fail: {data.get('message')}")
+              items = []
+              for name in ["CRUDEOIL", "NATURALGAS"]:
+                  exp, token, sym = find_token(name)
+                  items.append((name, "MCX", token))
+              items += [("NIFTY","NSE","99926000"), ("BANKNIFTY","NSE","99926009"),
+                        ("FINNIFTY","NSE","99926037"), ("SENSEX","BSE","99919000")]
+              summary = []
+              for name, ex, token in items:
+                  signal, last = check(obj, name, ex, token)
+                  summary.append(f"{name}: {last['close']} | RSI {last['rsi']:.0f} | ADX {last['adx']:.0f}")
+                  print(name, last["time"], last["close"], "signal", bool(signal))
+                  if signal:
+                      sig, b = signal
+                      umar = (datetime.now() - b["time"]).total_seconds()/60
+                      if umar <= 12:
+                          tg(f"🚨 {name} BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nPrice: {b['close']}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}")
+              if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+                  tg("✅ Signal bot ON hai\n" + "\n".join(summary))
+          except Exception as e:
+              print("Error:", e)
+              tg(f"⚠️ Signal bot me error: {e}")
+              raise
+          PY
+          python signal.py
