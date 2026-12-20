@@ -2,7 +2,7 @@ name: Signal
 on:
   workflow_dispatch:
   schedule:
-    - cron: "1,6,11,16,21,26,31,36,41,46,51,56 4-17 * * 1-5"
+    - cron: "1,6,11,16,21,26,31,36,41,46,51,56 3-17 * * 1-5"
 jobs:
   signal:
     runs-on: ubuntu-latest
