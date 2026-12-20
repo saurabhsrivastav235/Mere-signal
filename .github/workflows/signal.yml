@@ -19,7 +19,7 @@ jobs:
           python-version: "3.11"
       - run: pip install smartapi-python pyotp pandas requests logzero websocket-client pycryptodome
       - run: |
-          cat > signal.py << 'PY'
+          cat > bot.py << 'PY'
           import os, requests, pyotp, time, json, urllib.request
           import pandas as pd
           from datetime import datetime, timedelta
@@ -139,4 +139,4 @@ jobs:
               tg(f"⚠️ Signal bot me error: {e}")
               raise
           PY
-          python signal.py
+          python bot.py
