@@ -213,4 +213,4 @@ jobs:
                   time.sleep(0.3)
           print("Bot band:", now_ist())
           PY
-          python bot.py
+          python -u bot.py
