@@ -2,10 +2,14 @@ name: Signal
 on:
   workflow_dispatch:
   schedule:
-    - cron: "1,6,11,16,21,26,31,36,41,46,51,56 3-17 * * 1-5"
+    - cron: "4 3-18 * * 1-5"
+concurrency:
+  group: signal
+  cancel-in-progress: false
 jobs:
   signal:
     runs-on: ubuntu-latest
+    timeout-minutes: 65
     env:
       ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
       ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
@@ -19,23 +23,38 @@ jobs:
           python-version: "3.11"
       - run: pip install smartapi-python pyotp pandas requests logzero websocket-client pycryptodome
       - run: |
-          cat > bot.py << 'PY'
+          cat > signal.py << 'PY'
           import os, requests, pyotp, time, json, urllib.request
           import pandas as pd
           from datetime import datetime, timedelta
           from SmartApi import SmartConnect
 
+          def now_ist():
+              return datetime.utcnow() + timedelta(hours=5, minutes=30)
+
           CHADHAI = {"CRUDEOIL":3, "NATURALGAS":3, "NIFTY":0,
                      "BANKNIFTY":0, "FINNIFTY":2, "SENSEX":2}
+          INDEX = {"NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX"}
+          BHEJA_HUA = set()
+          WARNING_DI = set()
+
+          def market_khula(name):
+              abhi = now_ist()
+              minute = abhi.hour*60 + abhi.minute
+              if name in INDEX:
+                  return 9*60+15 <= minute <= 15*60+35
+              return 9*60 <= minute <= 23*60+57
 
           def tg(msg):
               requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
                             data={"chat_id": os.environ["CHAT_ID"], "text": msg})
 
-          def find_token(name):
+          def scrip_master():
               url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-              data = json.loads(urllib.request.urlopen(url).read().decode())
-              today = datetime.now().date()
+              return json.loads(urllib.request.urlopen(url).read().decode())
+
+          def find_fut(data, name):
+              today = now_ist().date()
               best = None
               for r in data:
                   if r["exch_seg"]=="MCX" and r["name"]==name and r["instrumenttype"]=="FUTCOM":
@@ -44,8 +63,16 @@ jobs:
                           best = (exp, r["token"], r["symbol"])
               return best
 
+          def find_index(data, name, exch, fallback):
+              for r in data:
+                  if r["exch_seg"]==exch and r["name"]==name and r["instrumenttype"]=="AMXIDX":
+                      print(name, "token list se mila:", r["token"], r["symbol"])
+                      return r["token"]
+              print(name, "token list me nahi mila, purana wala use kar raha hu:", fallback)
+              return fallback
+
           def get_df(obj, exchange, token):
-              to_d = datetime.now()
+              to_d = now_ist()
               start = to_d - timedelta(days=10)
               frames = []
               while start < to_d:
@@ -63,7 +90,9 @@ jobs:
                   if h["data"]:
                       frames.append(pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"]))
                   start = end
-                  time.sleep(1.2)
+                  time.sleep(0.5)
+              if not frames:
+                  raise Exception("Data hi nahi aaya")
               df = pd.concat(frames, ignore_index=True)
               df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
               df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
@@ -91,7 +120,9 @@ jobs:
           def check(obj, name, exchange, token):
               chadhai = CHADHAI[name]
               df = indicators(get_df(obj, exchange, token))
-              df = df.iloc[:-1].reset_index(drop=True)
+              # Aakhiri candle tabhi hatao jab wo abhi ban rahi ho
+              if df.iloc[-1]["time"] + timedelta(minutes=5) > now_ist():
+                  df = df.iloc[:-1].reset_index(drop=True)
               state = None
               signal = None
               for i in range(2, len(df)):
@@ -110,33 +141,66 @@ jobs:
                           signal = (sig, b)
               return signal, df.iloc[-1]
 
+          def ek_baar_check(obj, items, summary_bhejo=False):
+              summary = []
+              for name, ex, token in items:
+                  if not summary_bhejo and not market_khula(name):
+                      print(name, "market band, chhod diya", flush=True)
+                      continue
+                  try:
+                      signal, last = check(obj, name, ex, token)
+                  except Exception as e:
+                      print(name, "me error, baaki jaari:", e, flush=True)
+                      summary.append(f"{name}: data nahi aaya")
+                      continue
+                  summary.append(f"{name}: {last['close']} | RSI {last['rsi']:.0f} | ADX {last['adx']:.0f}")
+                  print(name, last["time"], last["close"], "signal", bool(signal), flush=True)
+                  if market_khula(name) and last["time"].date() != now_ist().date() and name not in WARNING_DI:
+                      WARNING_DI.add(name)
+                      tg(f"⚠️ {name} ka data purana aa raha hai: {last['time']:%d %b %H:%M}")
+                  if signal:
+                      sig, b = signal
+                      pehchan = (name, str(b["time"]), sig)
+                      umar = (now_ist() - (b["time"] + timedelta(minutes=5))).total_seconds()/60
+                      if umar <= 12 and pehchan not in BHEJA_HUA:
+                          BHEJA_HUA.add(pehchan)
+                          tg(f"🚨 {name} BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nPrice: {b['close']}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}")
+              if summary_bhejo:
+                  tg("✅ Signal bot ON hai\n" + "\n".join(summary))
+
           try:
               obj = SmartConnect(api_key=os.environ["ANGEL_API_KEY"])
               data = obj.generateSession(os.environ["ANGEL_CLIENT_ID"], os.environ["ANGEL_PASSWORD"],
                                          pyotp.TOTP(os.environ["ANGEL_TOTP_SECRET"]).now())
               if not data.get("status"):
                   raise Exception(f"Login fail: {data.get('message')}")
+              master = scrip_master()
               items = []
               for name in ["CRUDEOIL", "NATURALGAS"]:
-                  exp, token, sym = find_token(name)
+                  exp, token, sym = find_fut(master, name)
+                  print(name, sym, "expiry", exp, flush=True)
                   items.append((name, "MCX", token))
-              items += [("NIFTY","NSE","99926000"), ("BANKNIFTY","NSE","99926009"),
-                        ("FINNIFTY","NSE","99926037"), ("SENSEX","BSE","99919000")]
-              summary = []
-              for name, ex, token in items:
-                  signal, last = check(obj, name, ex, token)
-                  summary.append(f"{name}: {last['close']} | RSI {last['rsi']:.0f} | ADX {last['adx']:.0f}")
-                  print(name, last["time"], last["close"], "signal", bool(signal))
-                  if signal:
-                      sig, b = signal
-                      umar = (datetime.now() - b["time"]).total_seconds()/60
-                      if umar <= 12:
-                          tg(f"🚨 {name} BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nPrice: {b['close']}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}")
+              items += [("NIFTY","NSE",find_index(master,"NIFTY","NSE","99926000")),
+                        ("BANKNIFTY","NSE",find_index(master,"BANKNIFTY","NSE","99926009")),
+                        ("FINNIFTY","NSE",find_index(master,"FINNIFTY","NSE","99926037")),
+                        ("SENSEX","BSE",find_index(master,"SENSEX","BSE","99919000"))]
+
               if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-                  tg("✅ Signal bot ON hai\n" + "\n".join(summary))
+                  ek_baar_check(obj, items, summary_bhejo=True)
+              else:
+                  shuru = now_ist()
+                  while (now_ist() - shuru).total_seconds() < 57*60:
+                      abhi = now_ist()
+                      if abhi.hour < 8 or (abhi.hour == 23 and abhi.minute >= 57):
+                          break
+                      agla_close = abhi.replace(second=0, microsecond=0) + timedelta(minutes=5 - abhi.minute % 5)
+                      intezaar = (agla_close - abhi).total_seconds()
+                      print(f"Agli candle close {agla_close:%H:%M}, {intezaar:.0f} second intezaar", flush=True)
+                      time.sleep(intezaar + 5)
+                      ek_baar_check(obj, items)
           except Exception as e:
               print("Error:", e)
               tg(f"⚠️ Signal bot me error: {e}")
               raise
           PY
-          python bot.py
+          python signal.py
