@@ -23,7 +23,7 @@ jobs:
           python-version: "3.11"
       - run: pip install smartapi-python pyotp pandas requests logzero websocket-client pycryptodome
       - run: |
-          cat > signal.py << 'PY'
+          cat > bot.py << 'PY'
           import os, requests, pyotp, time, json, urllib.request
           import pandas as pd
           from datetime import datetime, timedelta
@@ -74,26 +74,22 @@ jobs:
           def get_df(obj, exchange, token):
               to_d = now_ist()
               start = to_d - timedelta(days=10)
-              frames = []
-              while start < to_d:
-                  end = min(start + timedelta(days=5), to_d)
-                  p = {"exchange":exchange, "symboltoken":token, "interval":"FIVE_MINUTE",
-                       "fromdate":start.strftime("%Y-%m-%d %H:%M"),
-                       "todate":end.strftime("%Y-%m-%d %H:%M")}
-                  h = {"data": None}
-                  for koshish in range(4):
-                      try:
-                          h = obj.getCandleData(p)
+              p = {"exchange":exchange, "symboltoken":token, "interval":"FIVE_MINUTE",
+                   "fromdate":start.strftime("%Y-%m-%d %H:%M"),
+                   "todate":to_d.strftime("%Y-%m-%d %H:%M")}
+              h = {"data": None}
+              for koshish in range(4):
+                  try:
+                      h = obj.getCandleData(p)
+                      if h.get("data"):
                           break
-                      except Exception:
-                          time.sleep(5)
-                  if h["data"]:
-                      frames.append(pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"]))
-                  start = end
-                  time.sleep(0.5)
-              if not frames:
+                      print("Angel ne data nahi diya:", h.get("message"), flush=True)
+                  except Exception as e:
+                      print("Candle lane me error:", e, flush=True)
+                  time.sleep(3)
+              if not h.get("data"):
                   raise Exception("Data hi nahi aaya")
-              df = pd.concat(frames, ignore_index=True)
+              df = pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"])
               df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
               df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
               return df
@@ -120,7 +116,6 @@ jobs:
           def check(obj, name, exchange, token):
               chadhai = CHADHAI[name]
               df = indicators(get_df(obj, exchange, token))
-              # Aakhiri candle tabhi hatao jab wo abhi ban rahi ho
               if df.iloc[-1]["time"] + timedelta(minutes=5) > now_ist():
                   df = df.iloc[:-1].reset_index(drop=True)
               state = None
@@ -137,7 +132,7 @@ jobs:
                       sig = "PUT"
                   if sig:
                       state = sig
-                      if i == len(df)-1:
+                      if i >= len(df)-2:
                           signal = (sig, b)
               return signal, df.iloc[-1]
 
@@ -153,6 +148,8 @@ jobs:
                       print(name, "me error, baaki jaari:", e, flush=True)
                       summary.append(f"{name}: data nahi aaya")
                       continue
+                  finally:
+                      time.sleep(1.2)
                   summary.append(f"{name}: {last['close']} | RSI {last['rsi']:.0f} | ADX {last['adx']:.0f}")
                   print(name, last["time"], last["close"], "signal", bool(signal), flush=True)
                   if market_khula(name) and last["time"].date() != now_ist().date() and name not in WARNING_DI:
@@ -162,7 +159,7 @@ jobs:
                       sig, b = signal
                       pehchan = (name, str(b["time"]), sig)
                       umar = (now_ist() - (b["time"] + timedelta(minutes=5))).total_seconds()/60
-                      if umar <= 12 and pehchan not in BHEJA_HUA:
+                      if umar <= 17 and pehchan not in BHEJA_HUA:
                           BHEJA_HUA.add(pehchan)
                           tg(f"🚨 {name} BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nPrice: {b['close']}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}")
               if summary_bhejo:
@@ -203,4 +200,4 @@ jobs:
               tg(f"⚠️ Signal bot me error: {e}")
               raise
           PY
-          python signal.py
+          python bot.py
