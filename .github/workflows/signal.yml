@@ -2,10 +2,10 @@ name: Signal
 on:
   workflow_dispatch:
   schedule:
-    - cron: "4 3-18 * * 1-5"
+    - cron: "4 3-17 * * 1-5"
 concurrency:
   group: signal
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   signal:
     runs-on: ubuntu-latest
@@ -21,19 +21,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install smartapi-python pyotp pandas requests logzero websocket-client pycryptodome
+      - run: pip install smartapi-python pyotp pandas numpy requests logzero websocket-client pycryptodome
       - run: |
           cat > bot.py << 'PY'
           import os, requests, pyotp, time, json, urllib.request
           import pandas as pd
+          import numpy as np
           from datetime import datetime, timedelta
           from SmartApi import SmartConnect
 
           def now_ist():
               return datetime.utcnow() + timedelta(hours=5, minutes=30)
 
-          CHADHAI = {"CRUDEOIL":3, "NATURALGAS":3, "NIFTY":0,
-                     "BANKNIFTY":0, "FINNIFTY":2, "SENSEX":2}
+          CHADHAI = {"CRUDEOIL":3, "NATURALGAS":3, "NIFTY":2,
+                     "BANKNIFTY":2, "FINNIFTY":2, "SENSEX":2}
           INDEX = {"NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX"}
           BHEJA_HUA = set()
           WARNING_DI = set()
@@ -43,15 +44,18 @@ jobs:
               minute = abhi.hour*60 + abhi.minute
               if name in INDEX:
                   return 9*60+15 <= minute <= 15*60+35
-              return 9*60 <= minute <= 23*60+57
+              return 9*60 <= minute <= 23*60+35
 
           def tg(msg):
-              requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
-                            data={"chat_id": os.environ["CHAT_ID"], "text": msg})
+              try:
+                  requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
+                                data={"chat_id": os.environ["CHAT_ID"], "text": msg}, timeout=10)
+              except Exception as e:
+                  print("Telegram nahi gaya:", e, flush=True)
 
           def scrip_master():
               url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-              return json.loads(urllib.request.urlopen(url).read().decode())
+              return json.loads(urllib.request.urlopen(url, timeout=30).read().decode())
 
           def find_fut(data, name):
               today = now_ist().date()
@@ -59,7 +63,7 @@ jobs:
               for r in data:
                   if r["exch_seg"]=="MCX" and r["name"]==name and r["instrumenttype"]=="FUTCOM":
                       exp = datetime.strptime(r["expiry"], "%d%b%Y").date()
-                      if exp >= today and (best is None or exp < best[0]):
+                      if exp > today and (best is None or exp < best[0]):
                           best = (exp, r["token"], r["symbol"])
               return best
 
@@ -86,7 +90,7 @@ jobs:
                       print("Angel ne data nahi diya:", h.get("message"), flush=True)
                   except Exception as e:
                       print("Candle lane me error:", e, flush=True)
-                  time.sleep(3)
+                  time.sleep(5 * (koshish + 1))
               if not h.get("data"):
                   raise Exception("Data hi nahi aaya")
               df = pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"])
@@ -94,23 +98,42 @@ jobs:
               df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
               return df
 
+          def wilder(s, n=14):
+              vals = s.astype(float).values
+              out = np.full(len(vals), np.nan)
+              valid = np.where(~np.isnan(vals))[0]
+              if len(valid) <= n:
+                  return pd.Series(out, index=s.index)
+              start = valid[0]
+              avg = vals[start:start+n].mean()
+              out[start+n-1] = avg
+              for i in range(start+n, len(vals)):
+                  if np.isnan(vals[i]):
+                      continue
+                  avg = (avg*(n-1) + vals[i]) / n
+                  out[i] = avg
+              return pd.Series(out, index=s.index)
+
           def indicators(df):
               df["ema9"] = df["close"].ewm(span=9, adjust=False).mean()
               df["ema26"] = df["close"].ewm(span=26, adjust=False).mean()
               d = df["close"].diff()
-              gain = d.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
-              loss = (-d.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
-              df["rsi"] = 100 - (100/(1+gain/loss))
+              gain = wilder(d.clip(lower=0))
+              loss = wilder(-d.clip(upper=0))
+              df["rsi"] = 100 - (100/(1 + gain/loss.replace(0, np.nan)))
+              df.loc[loss == 0, "rsi"] = 100
               up, down = df["high"].diff(), -df["low"].diff()
               pdm = ((up>down)&(up>0))*up
               mdm = ((down>up)&(down>0))*down
               tr = pd.concat([df["high"]-df["low"], (df["high"]-df["close"].shift()).abs(),
                               (df["low"]-df["close"].shift()).abs()], axis=1).max(axis=1)
-              atr = tr.ewm(alpha=1/14, adjust=False).mean()
-              df["pdi"] = 100*pdm.ewm(alpha=1/14, adjust=False).mean()/atr
-              df["mdi"] = 100*mdm.ewm(alpha=1/14, adjust=False).mean()/atr
+              atr = wilder(tr)
+              df["pdi"] = 100*wilder(pdm)/atr.replace(0, np.nan)
+              df["mdi"] = 100*wilder(mdm)/atr.replace(0, np.nan)
+              df.loc[atr == 0, ["pdi", "mdi"]] = 0
               dx = 100*(df["pdi"]-df["mdi"]).abs()/(df["pdi"]+df["mdi"])
-              df["adx"] = dx.ewm(alpha=1/14, adjust=False).mean()
+              dx = dx.where((df["pdi"]+df["mdi"]) != 0, 0)
+              df["adx"] = wilder(dx)
               return df
 
           def check(obj, name, exchange, token):
@@ -122,6 +145,8 @@ jobs:
               signal = None
               for i in range(2, len(df)):
                   b, p1, p2 = df.iloc[i], df.iloc[i-1], df.iloc[i-2]
+                  if pd.isna(b["adx"]) or pd.isna(p2["adx"]):
+                      continue
                   adx_rising = b["adx"] > p1["adx"] > p2["adx"] and b["adx"]-p2["adx"] >= chadhai
                   call_ok = b["ema9"]>b["ema26"] and b["rsi"]>60 and b["pdi"]>b["adx"]>b["mdi"] and adx_rising
                   put_ok = b["ema9"]<b["ema26"] and b["rsi"]<40 and b["mdi"]>b["adx"]>b["pdi"] and adx_rising
@@ -138,6 +163,8 @@ jobs:
 
           def ek_baar_check(obj, items, summary_bhejo=False):
               summary = []
+              purane = []
+              aaj_ka_mila = False
               for name, ex, token in items:
                   if not summary_bhejo and not market_khula(name):
                       print(name, "market band, chhod diya", flush=True)
@@ -149,12 +176,13 @@ jobs:
                       summary.append(f"{name}: data nahi aaya")
                       continue
                   finally:
-                      time.sleep(1.2)
-                  summary.append(f"{name}: {last['close']} | RSI {last['rsi']:.0f} | ADX {last['adx']:.0f}")
+                      time.sleep(2.5)
+                  summary.append(f"{name}: {last['close']} ({last['time']:%H:%M}) | RSI {last['rsi']:.0f} | ADX {last['adx']:.0f}")
                   print(name, last["time"], last["close"], "signal", bool(signal), flush=True)
-                  if market_khula(name) and last["time"].date() != now_ist().date() and name not in WARNING_DI:
-                      WARNING_DI.add(name)
-                      tg(f"⚠️ {name} ka data purana aa raha hai: {last['time']:%d %b %H:%M}")
+                  if last["time"].date() == now_ist().date():
+                      aaj_ka_mila = True
+                  elif market_khula(name):
+                      purane.append((name, last["time"]))
                   if signal:
                       sig, b = signal
                       pehchan = (name, str(b["time"]), sig)
@@ -162,6 +190,11 @@ jobs:
                       if umar <= 17 and pehchan not in BHEJA_HUA:
                           BHEJA_HUA.add(pehchan)
                           tg(f"🚨 {name} BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nPrice: {b['close']}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}")
+              if aaj_ka_mila:
+                  for name, t in purane:
+                      if name not in WARNING_DI:
+                          WARNING_DI.add(name)
+                          tg(f"⚠️ {name} ka data purana aa raha hai: {t:%d %b %H:%M}")
               if summary_bhejo:
                   tg("✅ Signal bot ON hai\n" + "\n".join(summary))
 
@@ -188,7 +221,7 @@ jobs:
                   shuru = now_ist()
                   while (now_ist() - shuru).total_seconds() < 57*60:
                       abhi = now_ist()
-                      if abhi.hour < 8 or (abhi.hour == 23 and abhi.minute >= 57):
+                      if abhi.hour < 8 or (abhi.hour == 23 and abhi.minute >= 35):
                           break
                       agla_close = abhi.replace(second=0, microsecond=0) + timedelta(minutes=5 - abhi.minute % 5)
                       intezaar = (agla_close - abhi).total_seconds()
