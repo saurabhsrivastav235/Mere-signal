@@ -2,14 +2,16 @@ name: Signal
 on:
   workflow_dispatch:
   schedule:
-    - cron: "4 3-17 * * 1-5"
+    - cron: "28 3 * * 1-5"
+    - cron: "27 9 * * 1-5"
+    - cron: "27 15 * * 1-5"
 concurrency:
   group: signal
   cancel-in-progress: true
 jobs:
   signal:
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 355
     env:
       ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
       ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
@@ -21,132 +23,98 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install smartapi-python pyotp pandas numpy requests logzero websocket-client pycryptodome
+      - run: pip install smartapi-python pyotp pandas requests logzero websocket-client pycryptodome
       - run: |
-          cat > bot.py << 'PY'
+          cat > signal.py << 'PY'
           import os, requests, pyotp, time, json, urllib.request
           import pandas as pd
-          import numpy as np
-          from datetime import datetime, timedelta
+          from datetime import datetime, timedelta, timezone
           from SmartApi import SmartConnect
 
+          CHADHAI = {"CRUDEOIL":3, "NATURALGAS":3, "NIFTY":0,
+                     "BANKNIFTY":0, "FINNIFTY":2, "SENSEX":2}
+          SAMAY = {"CRUDEOIL":("09:00","23:30"), "NATURALGAS":("09:00","23:30"),
+                   "NIFTY":("09:15","15:30"), "BANKNIFTY":("09:15","15:30"),
+                   "FINNIFTY":("09:15","15:30"), "SENSEX":("09:15","15:30")}
+
           def now_ist():
-              return datetime.utcnow() + timedelta(hours=5, minutes=30)
-
-          CHADHAI = {"CRUDEOIL":3, "NATURALGAS":3, "NIFTY":2,
-                     "BANKNIFTY":2, "FINNIFTY":2, "SENSEX":2}
-          INDEX = {"NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX"}
-          BHEJA_HUA = set()
-          WARNING_DI = set()
-
-          def market_khula(name):
-              abhi = now_ist()
-              minute = abhi.hour*60 + abhi.minute
-              if name in INDEX:
-                  return 9*60+15 <= minute <= 15*60+35
-              return 9*60 <= minute <= 23*60+35
+              return (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).replace(tzinfo=None)
 
           def tg(msg):
               try:
                   requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
                                 data={"chat_id": os.environ["CHAT_ID"], "text": msg}, timeout=10)
               except Exception as e:
-                  print("Telegram nahi gaya:", e, flush=True)
+                  print("Telegram error:", e)
 
-          def scrip_master():
+          def login():
+              obj = SmartConnect(api_key=os.environ["ANGEL_API_KEY"])
+              data = obj.generateSession(os.environ["ANGEL_CLIENT_ID"], os.environ["ANGEL_PASSWORD"],
+                                         pyotp.TOTP(os.environ["ANGEL_TOTP_SECRET"]).now())
+              if not data.get("status"):
+                  raise Exception(f"Login fail: {data.get('message')}")
+              print(now_ist(), "Login ho gaya")
+              return obj
+
+          def find_token(name):
               url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-              return json.loads(urllib.request.urlopen(url, timeout=30).read().decode())
-
-          def find_fut(data, name):
+              data = json.loads(urllib.request.urlopen(url).read().decode())
               today = now_ist().date()
               best = None
               for r in data:
                   if r["exch_seg"]=="MCX" and r["name"]==name and r["instrumenttype"]=="FUTCOM":
                       exp = datetime.strptime(r["expiry"], "%d%b%Y").date()
-                      if exp > today and (best is None or exp < best[0]):
+                      if exp >= today and (best is None or exp < best[0]):
                           best = (exp, r["token"], r["symbol"])
-              return best
+              return best[1]
 
-          def find_index(data, name, exch, fallback):
-              for r in data:
-                  if r["exch_seg"]==exch and r["name"]==name and r["instrumenttype"]=="AMXIDX":
-                      print(name, "token list se mila:", r["token"], r["symbol"])
-                      return r["token"]
-              print(name, "token list me nahi mila, purana wala use kar raha hu:", fallback)
-              return fallback
-
-          def get_df(obj, exchange, token):
-              to_d = now_ist()
-              start = to_d - timedelta(days=10)
+          def get_candles(obj, exchange, token, start, end):
               p = {"exchange":exchange, "symboltoken":token, "interval":"FIVE_MINUTE",
                    "fromdate":start.strftime("%Y-%m-%d %H:%M"),
-                   "todate":to_d.strftime("%Y-%m-%d %H:%M")}
-              h = {"data": None}
-              for koshish in range(4):
+                   "todate":end.strftime("%Y-%m-%d %H:%M")}
+              for koshish in range(3):
                   try:
                       h = obj.getCandleData(p)
                       if h.get("data"):
-                          break
-                      print("Angel ne data nahi diya:", h.get("message"), flush=True)
+                          df = pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"])
+                          df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
+                          return df
+                      return None
                   except Exception as e:
-                      print("Candle lane me error:", e, flush=True)
-                  time.sleep(5 * (koshish + 1))
-              if not h.get("data"):
-                  raise Exception("Data hi nahi aaya")
-              df = pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"])
-              df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
-              df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
-              return df
-
-          def wilder(s, n=14):
-              vals = s.astype(float).values
-              out = np.full(len(vals), np.nan)
-              valid = np.where(~np.isnan(vals))[0]
-              if len(valid) <= n:
-                  return pd.Series(out, index=s.index)
-              start = valid[0]
-              avg = vals[start:start+n].mean()
-              out[start+n-1] = avg
-              for i in range(start+n, len(vals)):
-                  if np.isnan(vals[i]):
-                      continue
-                  avg = (avg*(n-1) + vals[i]) / n
-                  out[i] = avg
-              return pd.Series(out, index=s.index)
+                      print("Data error:", e)
+                      time.sleep(2)
+              return None
 
           def indicators(df):
+              df = df.copy()
               df["ema9"] = df["close"].ewm(span=9, adjust=False).mean()
               df["ema26"] = df["close"].ewm(span=26, adjust=False).mean()
               d = df["close"].diff()
-              gain = wilder(d.clip(lower=0))
-              loss = wilder(-d.clip(upper=0))
-              df["rsi"] = 100 - (100/(1 + gain/loss.replace(0, np.nan)))
-              df.loc[loss == 0, "rsi"] = 100
+              gain = d.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+              loss = (-d.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
+              df["rsi"] = 100 - (100/(1+gain/loss))
               up, down = df["high"].diff(), -df["low"].diff()
               pdm = ((up>down)&(up>0))*up
               mdm = ((down>up)&(down>0))*down
               tr = pd.concat([df["high"]-df["low"], (df["high"]-df["close"].shift()).abs(),
                               (df["low"]-df["close"].shift()).abs()], axis=1).max(axis=1)
-              atr = wilder(tr)
-              df["pdi"] = 100*wilder(pdm)/atr.replace(0, np.nan)
-              df["mdi"] = 100*wilder(mdm)/atr.replace(0, np.nan)
-              df.loc[atr == 0, ["pdi", "mdi"]] = 0
+              atr = tr.ewm(alpha=1/14, adjust=False).mean()
+              df["pdi"] = 100*pdm.ewm(alpha=1/14, adjust=False).mean()/atr
+              df["mdi"] = 100*mdm.ewm(alpha=1/14, adjust=False).mean()/atr
               dx = 100*(df["pdi"]-df["mdi"]).abs()/(df["pdi"]+df["mdi"])
-              dx = dx.where((df["pdi"]+df["mdi"]) != 0, 0)
-              df["adx"] = wilder(dx)
+              df["adx"] = dx.ewm(alpha=1/14, adjust=False).mean()
               return df
 
-          def check(obj, name, exchange, token):
+          def check(name, df_raw, band_candle_time):
+              df = df_raw[df_raw["time"] <= band_candle_time].reset_index(drop=True)
+              if len(df) < 40:
+                  return None, None
+              df = indicators(df)
               chadhai = CHADHAI[name]
-              df = indicators(get_df(obj, exchange, token))
-              if df.iloc[-1]["time"] + timedelta(minutes=5) > now_ist():
-                  df = df.iloc[:-1].reset_index(drop=True)
               state = None
               signal = None
               for i in range(2, len(df)):
                   b, p1, p2 = df.iloc[i], df.iloc[i-1], df.iloc[i-2]
-                  if pd.isna(b["adx"]) or pd.isna(p2["adx"]):
-                      continue
                   adx_rising = b["adx"] > p1["adx"] > p2["adx"] and b["adx"]-p2["adx"] >= chadhai
                   call_ok = b["ema9"]>b["ema26"] and b["rsi"]>60 and b["pdi"]>b["adx"]>b["mdi"] and adx_rising
                   put_ok = b["ema9"]<b["ema26"] and b["rsi"]<40 and b["mdi"]>b["adx"]>b["pdi"] and adx_rising
@@ -157,80 +125,92 @@ jobs:
                       sig = "PUT"
                   if sig:
                       state = sig
-                      if i >= len(df)-2:
-                          signal = (sig, b)
+                      if i == len(df)-1 and b["time"].date() == now_ist().date():
+                          entry = b["close"]
+                          if sig == "CALL":
+                              sl_level = min(b["low"], p1["low"]); risk = entry-sl_level; target = entry+3*risk
+                          else:
+                              sl_level = max(b["high"], p1["high"]); risk = sl_level-entry; target = entry-3*risk
+                          signal = (sig, entry, sl_level, target, risk, b)
               return signal, df.iloc[-1]
 
-          def ek_baar_check(obj, items, summary_bhejo=False):
-              summary = []
-              purane = []
-              aaj_ka_mila = False
-              for name, ex, token in items:
-                  if not summary_bhejo and not market_khula(name):
-                      print(name, "market band, chhod diya", flush=True)
+          def bazaar_khula(name, t):
+              khulna, band = SAMAY[name]
+              return khulna <= t.strftime("%H:%M") < band
+
+          shuru = now_ist()
+          khatm = shuru + timedelta(hours=5, minutes=50)
+          print("Bot shuru:", shuru, "| chalega:", khatm, "tak")
+          obj = login()
+          aakhri_login = now_ist()
+
+          items = []
+          for name in ["CRUDEOIL", "NATURALGAS"]:
+              items.append([name, "MCX", find_token(name), None])
+          items += [["NIFTY","NSE","99926000",None], ["BANKNIFTY","NSE","99926009",None],
+                    ["FINNIFTY","NSE","99926037",None], ["SENSEX","BSE","99919000",None]]
+
+          for it in items:
+              it[3] = get_candles(obj, it[1], it[2], now_ist()-timedelta(days=3), now_ist())
+              print(it[0], "data taiyaar", 0 if it[3] is None else len(it[3]), "candle")
+              time.sleep(0.4)
+
+          if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+              tg("✅ Signal bot ON hai, loop me chal raha hai\nHar 5 minute candle band hote hi check karega")
+
+          bheje_hue = set()
+          t0 = now_ist()
+          aakhri_check = t0.replace(minute=t0.minute - t0.minute % 5, second=0, microsecond=0) - timedelta(minutes=5)
+          while now_ist() < khatm:
+              t = now_ist()
+              if t.strftime("%H:%M") >= "23:35":
+                  print("Bazaar band, bot ruk raha hai")
+                  break
+              seema = t.replace(minute=t.minute - t.minute % 5, second=0, microsecond=0)
+              band_candle = seema - timedelta(minutes=5)
+              if band_candle <= aakhri_check or t < seema + timedelta(seconds=2):
+                  time.sleep(1)
+                  continue
+              aakhri_check = band_candle
+              print(now_ist(), "Check kar raha hu, candle:", band_candle)
+              if (now_ist() - aakhri_login).total_seconds() > 3600:
+                  try:
+                      obj = login(); aakhri_login = now_ist()
+                  except Exception as e:
+                      print("Dobara login fail:", e)
+              for it in items:
+                  name, ex, token, df = it
+                  if not bazaar_khula(name, band_candle):
                       continue
                   try:
-                      signal, last = check(obj, name, ex, token)
+                      for koshish in range(4):
+                          start = (df["time"].max() - timedelta(minutes=10)) if df is not None else now_ist()-timedelta(days=3)
+                          naya = get_candles(obj, ex, token, start, now_ist())
+                          if naya is not None:
+                              df = naya if df is None else pd.concat([df, naya], ignore_index=True)
+                              df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
+                              df = df[df["time"] >= now_ist()-timedelta(days=4)].reset_index(drop=True)
+                              it[3] = df
+                          if df is not None and df["time"].max() >= band_candle:
+                              break
+                          time.sleep(2)
+                      if df is None:
+                          continue
+                      signal, last = check(name, df, band_candle)
+                      if last is None:
+                          print(" ", name, "data kam hai")
+                          continue
+                      print(" ", name, last["time"], last["close"], "| RSI", round(last["rsi"]),
+                            "| ADX", round(last["adx"]), "| signal", bool(signal))
+                      if signal:
+                          sig, entry, sl_level, target, risk, b = signal
+                          key = (name, str(b["time"]), sig)
+                          if key not in bheje_hue and b["time"] + timedelta(minutes=5) > shuru:
+                              bheje_hue.add(key)
+                              tg(f"🚨 {name} BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nEntry: {entry}\nSL level: {sl_level}\nTarget: {target:.2f}\nRisk: {risk:.2f}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}\n+DI: {b['pdi']:.1f} | -DI: {b['mdi']:.1f}")
                   except Exception as e:
-                      print(name, "me error, baaki jaari:", e, flush=True)
-                      summary.append(f"{name}: data nahi aaya")
-                      continue
-                  finally:
-                      time.sleep(2.5)
-                  summary.append(f"{name}: {last['close']} ({last['time']:%H:%M}) | RSI {last['rsi']:.0f} | ADX {last['adx']:.0f}")
-                  print(name, last["time"], last["close"], "signal", bool(signal), flush=True)
-                  if last["time"].date() == now_ist().date():
-                      aaj_ka_mila = True
-                  elif market_khula(name):
-                      purane.append((name, last["time"]))
-                  if signal:
-                      sig, b = signal
-                      pehchan = (name, str(b["time"]), sig)
-                      umar = (now_ist() - (b["time"] + timedelta(minutes=5))).total_seconds()/60
-                      if umar <= 17 and pehchan not in BHEJA_HUA:
-                          BHEJA_HUA.add(pehchan)
-                          tg(f"🚨 {name} BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nPrice: {b['close']}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}")
-              if aaj_ka_mila:
-                  for name, t in purane:
-                      if name not in WARNING_DI:
-                          WARNING_DI.add(name)
-                          tg(f"⚠️ {name} ka data purana aa raha hai: {t:%d %b %H:%M}")
-              if summary_bhejo:
-                  tg("✅ Signal bot ON hai\n" + "\n".join(summary))
-
-          try:
-              obj = SmartConnect(api_key=os.environ["ANGEL_API_KEY"])
-              data = obj.generateSession(os.environ["ANGEL_CLIENT_ID"], os.environ["ANGEL_PASSWORD"],
-                                         pyotp.TOTP(os.environ["ANGEL_TOTP_SECRET"]).now())
-              if not data.get("status"):
-                  raise Exception(f"Login fail: {data.get('message')}")
-              master = scrip_master()
-              items = []
-              for name in ["CRUDEOIL", "NATURALGAS"]:
-                  exp, token, sym = find_fut(master, name)
-                  print(name, sym, "expiry", exp, flush=True)
-                  items.append((name, "MCX", token))
-              items += [("NIFTY","NSE",find_index(master,"NIFTY","NSE","99926000")),
-                        ("BANKNIFTY","NSE",find_index(master,"BANKNIFTY","NSE","99926009")),
-                        ("FINNIFTY","NSE",find_index(master,"FINNIFTY","NSE","99926037")),
-                        ("SENSEX","BSE",find_index(master,"SENSEX","BSE","99919000"))]
-
-              if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-                  ek_baar_check(obj, items, summary_bhejo=True)
-              else:
-                  shuru = now_ist()
-                  while (now_ist() - shuru).total_seconds() < 57*60:
-                      abhi = now_ist()
-                      if abhi.hour < 8 or (abhi.hour == 23 and abhi.minute >= 35):
-                          break
-                      agla_close = abhi.replace(second=0, microsecond=0) + timedelta(minutes=5 - abhi.minute % 5)
-                      intezaar = (agla_close - abhi).total_seconds()
-                      print(f"Agli candle close {agla_close:%H:%M}, {intezaar:.0f} second intezaar", flush=True)
-                      time.sleep(intezaar + 5)
-                      ek_baar_check(obj, items)
-          except Exception as e:
-              print("Error:", e)
-              tg(f"⚠️ Signal bot me error: {e}")
-              raise
+                      print(name, "error:", e)
+                  time.sleep(0.3)
+          print("Bot band:", now_ist())
           PY
-          python bot.py
+          python signal.py
