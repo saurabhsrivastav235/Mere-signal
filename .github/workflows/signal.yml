@@ -25,7 +25,7 @@ jobs:
           python-version: "3.11"
       - run: pip install smartapi-python pyotp pandas requests logzero websocket-client pycryptodome
       - run: |
-          cat > signal.py << 'PY'
+          cat > bot.py << 'PY'
           import os, requests, pyotp, time, json, urllib.request
           import pandas as pd
           from datetime import datetime, timedelta, timezone
@@ -213,4 +213,4 @@ jobs:
                   time.sleep(0.3)
           print("Bot band:", now_ist())
           PY
-          python signal.py
+          python bot.py
