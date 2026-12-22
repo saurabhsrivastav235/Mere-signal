@@ -31,11 +31,21 @@ jobs:
           from datetime import datetime, timedelta, timezone
           from SmartApi import SmartConnect
 
-          CHADHAI = {"CRUDEOIL":3, "NATURALGAS":3, "NIFTY":0,
+          # ===== Teeno bazaar =====
+          MCX_WALE = ["CRUDEOIL", "NATURALGAS", "GOLD", "SILVER",
+                      "COPPER", "ALUMINIUM", "ZINC", "LEAD"]
+          NSE_WALE = [("NIFTY", "99926000"), ("BANKNIFTY", "99926009"),
+                      ("FINNIFTY", "99926037"), ("MIDCPNIFTY", "99926074")]
+          BSE_WALE = [("SENSEX", "99919000"), ("BANKEX", "99919012")]
+
+          CHADHAI = {"CRUDEOIL":3, "NATURALGAS":1, "NIFTY":0,
                      "BANKNIFTY":0, "FINNIFTY":2, "SENSEX":2}
-          SAMAY = {"CRUDEOIL":("09:00","23:30"), "NATURALGAS":("09:00","23:30"),
-                   "NIFTY":("09:15","15:30"), "BANKNIFTY":("09:15","15:30"),
-                   "FINNIFTY":("09:15","15:30"), "SENSEX":("09:15","15:30")}
+          ADX_MIN = {"NATURALGAS":20}
+
+          def samay_of(exchange):
+              if exchange == "MCX":
+                  return ("09:00", "23:30")
+              return ("09:00", "15:30")
 
           def now_ist():
               return (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).replace(tzinfo=None)
@@ -56,17 +66,17 @@ jobs:
               print(now_ist(), "Login ho gaya")
               return obj
 
-          def find_token(name):
+          def mcx_tokens():
               url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
               data = json.loads(urllib.request.urlopen(url).read().decode())
               today = now_ist().date()
-              best = None
+              best = {}
               for r in data:
-                  if r["exch_seg"]=="MCX" and r["name"]==name and r["instrumenttype"]=="FUTCOM":
+                  if r["exch_seg"]=="MCX" and r["name"] in MCX_WALE and r["instrumenttype"]=="FUTCOM":
                       exp = datetime.strptime(r["expiry"], "%d%b%Y").date()
-                      if exp >= today and (best is None or exp < best[0]):
-                          best = (exp, r["token"], r["symbol"])
-              return best[1]
+                      if exp >= today and (r["name"] not in best or exp < best[r["name"]][0]):
+                          best[r["name"]] = (exp, r["token"], r["symbol"])
+              return best
 
           def get_candles(obj, exchange, token, start, end):
               p = {"exchange":exchange, "symboltoken":token, "interval":"FIVE_MINUTE",
@@ -105,38 +115,69 @@ jobs:
               df["adx"] = dx.ewm(alpha=1/14, adjust=False).mean()
               return df
 
+          def nishan(ha):
+              return "OK" if ha else "NAHI"
+
           def check(name, df_raw, band_candle_time):
               df = df_raw[df_raw["time"] <= band_candle_time].reset_index(drop=True)
               if len(df) < 40:
-                  return None, None
+                  return None, None, ""
               df = indicators(df)
-              chadhai = CHADHAI[name]
+              chadhai = CHADHAI.get(name, 2)
+              adx_min = ADX_MIN.get(name, 0)
               state = None
               signal = None
+              detail = ""
               for i in range(2, len(df)):
                   b, p1, p2 = df.iloc[i], df.iloc[i-1], df.iloc[i-2]
-                  adx_rising = b["adx"] > p1["adx"] > p2["adx"] and b["adx"]-p2["adx"] >= chadhai
+                  if b["time"].date() != p1["time"].date():
+                      state = None
+                  adx_rising = (b["adx"] > adx_min and b["adx"] > p1["adx"] > p2["adx"]
+                                and b["adx"]-p2["adx"] >= chadhai)
                   call_ok = b["ema9"]>b["ema26"] and b["rsi"]>60 and b["pdi"]>b["adx"]>b["mdi"] and adx_rising
                   put_ok = b["ema9"]<b["ema26"] and b["rsi"]<40 and b["mdi"]>b["adx"]>b["pdi"] and adx_rising
+                  if i == len(df)-1:
+                      detail = (
+                          f"EMA9 {b['ema9']:.2f} EMA26 {b['ema26']:.2f} "
+                          f"[CALL {nishan(b['ema9']>b['ema26'])} PUT {nishan(b['ema9']<b['ema26'])}] | "
+                          f"RSI {b['rsi']:.1f} [CALL {nishan(b['rsi']>60)} PUT {nishan(b['rsi']<40)}] | "
+                          f"+DI {b['pdi']:.1f} ADX {b['adx']:.1f} -DI {b['mdi']:.1f} "
+                          f"[CALL {nishan(b['pdi']>b['adx']>b['mdi'])} PUT {nishan(b['mdi']>b['adx']>b['pdi'])}] | "
+                          f"ADX peeche {p2['adx']:.1f} {p1['adx']:.1f} {b['adx']:.1f} "
+                          f"chadhai {b['adx']-p2['adx']:.2f} chahiye {chadhai} "
+                          f"aur ADX {adx_min} se upar [{nishan(adx_rising)}] | "
+                          f"CALL shart {call_ok} PUT shart {put_ok} state {state}"
+                      )
                   sig = None
                   if call_ok and state != "CALL":
                       sig = "CALL"
                   elif put_ok and state != "PUT":
                       sig = "PUT"
+                  if not call_ok and not put_ok:
+                      state = None
                   if sig:
                       state = sig
                       if i == len(df)-1 and b["time"].date() == now_ist().date():
                           entry = b["close"]
                           if sig == "CALL":
-                              sl_level = min(b["low"], p1["low"]); risk = entry-sl_level; target = entry+3*risk
+                              sl_paas = min(b["low"], p1["low"]); risk_paas = entry-sl_paas
                           else:
-                              sl_level = max(b["high"], p1["high"]); risk = sl_level-entry; target = entry-3*risk
+                              sl_paas = max(b["high"], p1["high"]); risk_paas = sl_paas-entry
+                          if name == "NATURALGAS":
+                              if risk_paas < 1 or risk_paas > 4:
+                                  print("  NATURALGAS signal chhoda, risk", round(risk_paas, 2))
+                                  continue
+                              if sig == "CALL":
+                                  sl_level = sl_paas - 0.5*risk_paas
+                              else:
+                                  sl_level = sl_paas + 0.5*risk_paas
+                              risk = abs(entry - sl_level)
+                              target = entry + 2.5*risk if sig == "CALL" else entry - 2.5*risk
+                          else:
+                              sl_level = sl_paas; risk = risk_paas
+                              target = entry + 3*risk if sig == "CALL" else entry - 3*risk
                           signal = (sig, entry, sl_level, target, risk, b)
-              return signal, df.iloc[-1]
-
-          def bazaar_khula(name, t):
-              khulna, band = SAMAY[name]
-              return khulna <= t.strftime("%H:%M") < band
+              return signal, df.iloc[-1], detail
 
           shuru = now_ist()
           khatm = shuru + timedelta(hours=5, minutes=50)
@@ -145,18 +186,26 @@ jobs:
           aakhri_login = now_ist()
 
           items = []
-          for name in ["CRUDEOIL", "NATURALGAS"]:
-              items.append([name, "MCX", find_token(name), None])
-          items += [["NIFTY","NSE","99926000",None], ["BANKNIFTY","NSE","99926009",None],
-                    ["FINNIFTY","NSE","99926037",None], ["SENSEX","BSE","99919000",None]]
+          tokens = mcx_tokens()
+          for name in MCX_WALE:
+              if name in tokens:
+                  print(name, tokens[name][2], "Expiry", tokens[name][0])
+                  items.append([name, "MCX", tokens[name][1], None])
+              else:
+                  print(name, "token nahi mila, chhod diya")
+          for name, token in NSE_WALE:
+              items.append([name, "NSE", token, None])
+          for name, token in BSE_WALE:
+              items.append([name, "BSE", token, None])
 
           for it in items:
               it[3] = get_candles(obj, it[1], it[2], now_ist()-timedelta(days=3), now_ist())
-              print(it[0], "data taiyaar", 0 if it[3] is None else len(it[3]), "candle")
+              print(it[0], it[1], "data taiyaar", 0 if it[3] is None else len(it[3]), "candle")
               time.sleep(0.4)
 
           if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-              tg("✅ Signal bot ON hai, loop me chal raha hai\nHar 5 minute candle band hote hi check karega")
+              naam = ", ".join(it[0] for it in items)
+              tg(f"✅ Signal bot ON hai\nNSE/BSE 9-3:30 | MCX 9-11:30\n{naam}")
 
           bheje_hue = set()
           t0 = now_ist()
@@ -180,7 +229,8 @@ jobs:
                       print("Dobara login fail:", e)
               for it in items:
                   name, ex, token, df = it
-                  if not bazaar_khula(name, band_candle):
+                  khulna, band = samay_of(ex)
+                  if not (khulna <= band_candle.strftime("%H:%M") < band):
                       continue
                   try:
                       for koshish in range(4):
@@ -196,18 +246,18 @@ jobs:
                           time.sleep(2)
                       if df is None:
                           continue
-                      signal, last = check(name, df, band_candle)
+                      signal, last, detail = check(name, df, band_candle)
                       if last is None:
                           print(" ", name, "data kam hai")
                           continue
-                      print(" ", name, last["time"], last["close"], "| RSI", round(last["rsi"]),
-                            "| ADX", round(last["adx"]), "| signal", bool(signal))
+                      print(" ", name, ex, last["time"], last["close"], "| signal", bool(signal))
+                      print("   ", detail)
                       if signal:
                           sig, entry, sl_level, target, risk, b = signal
                           key = (name, str(b["time"]), sig)
                           if key not in bheje_hue and b["time"] + timedelta(minutes=5) > shuru:
                               bheje_hue.add(key)
-                              tg(f"🚨 {name} BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nEntry: {entry}\nSL level: {sl_level}\nTarget: {target:.2f}\nRisk: {risk:.2f}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}\n+DI: {b['pdi']:.1f} | -DI: {b['mdi']:.1f}")
+                              tg(f"🚨 {name} ({ex}) BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nEntry: {entry}\nSL level: {sl_level:.2f}\nTarget: {target:.2f}\nRisk: {risk:.2f}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}\n+DI: {b['pdi']:.1f} | -DI: {b['mdi']:.1f}")
                   except Exception as e:
                       print(name, "error:", e)
                   time.sleep(0.3)
