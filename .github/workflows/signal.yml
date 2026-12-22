@@ -31,7 +31,6 @@ jobs:
           from datetime import datetime, timedelta, timezone
           from SmartApi import SmartConnect
 
-          # ===== Teeno bazaar =====
           MCX_WALE = ["CRUDEOIL", "NATURALGAS", "GOLD", "SILVER",
                       "COPPER", "ALUMINIUM", "ZINC", "LEAD"]
           NSE_WALE = [("NIFTY", "99926000"), ("BANKNIFTY", "99926009"),
@@ -52,8 +51,9 @@ jobs:
 
           def tg(msg):
               try:
-                  requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
-                                data={"chat_id": os.environ["CHAT_ID"], "text": msg}, timeout=10)
+                  r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
+                                    data={"chat_id": os.environ["CHAT_ID"], "text": msg}, timeout=10)
+                  print("Telegram jawab:", r.status_code, r.text[:300])
               except Exception as e:
                   print("Telegram error:", e)
 
@@ -180,87 +180,4 @@ jobs:
               return signal, df.iloc[-1], detail
 
           shuru = now_ist()
-          khatm = shuru + timedelta(hours=5, minutes=50)
-          print("Bot shuru:", shuru, "| chalega:", khatm, "tak")
-          obj = login()
-          aakhri_login = now_ist()
-
-          items = []
-          tokens = mcx_tokens()
-          for name in MCX_WALE:
-              if name in tokens:
-                  print(name, tokens[name][2], "Expiry", tokens[name][0])
-                  items.append([name, "MCX", tokens[name][1], None])
-              else:
-                  print(name, "token nahi mila, chhod diya")
-          for name, token in NSE_WALE:
-              items.append([name, "NSE", token, None])
-          for name, token in BSE_WALE:
-              items.append([name, "BSE", token, None])
-
-          for it in items:
-              it[3] = get_candles(obj, it[1], it[2], now_ist()-timedelta(days=3), now_ist())
-              print(it[0], it[1], "data taiyaar", 0 if it[3] is None else len(it[3]), "candle")
-              time.sleep(0.4)
-
-          if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-              naam = ", ".join(it[0] for it in items)
-              tg(f"✅ Signal bot ON hai\nNSE/BSE 9-3:30 | MCX 9-11:30\n{naam}")
-
-          bheje_hue = set()
-          t0 = now_ist()
-          aakhri_check = t0.replace(minute=t0.minute - t0.minute % 5, second=0, microsecond=0) - timedelta(minutes=5)
-          while now_ist() < khatm:
-              t = now_ist()
-              if t.strftime("%H:%M") >= "23:35":
-                  print("Bazaar band, bot ruk raha hai")
-                  break
-              seema = t.replace(minute=t.minute - t.minute % 5, second=0, microsecond=0)
-              band_candle = seema - timedelta(minutes=5)
-              if band_candle <= aakhri_check or t < seema + timedelta(seconds=2):
-                  time.sleep(1)
-                  continue
-              aakhri_check = band_candle
-              print(now_ist(), "Check kar raha hu, candle:", band_candle)
-              if (now_ist() - aakhri_login).total_seconds() > 3600:
-                  try:
-                      obj = login(); aakhri_login = now_ist()
-                  except Exception as e:
-                      print("Dobara login fail:", e)
-              for it in items:
-                  name, ex, token, df = it
-                  khulna, band = samay_of(ex)
-                  if not (khulna <= band_candle.strftime("%H:%M") < band):
-                      continue
-                  try:
-                      for koshish in range(4):
-                          start = (df["time"].max() - timedelta(minutes=10)) if df is not None else now_ist()-timedelta(days=3)
-                          naya = get_candles(obj, ex, token, start, now_ist())
-                          if naya is not None:
-                              df = naya if df is None else pd.concat([df, naya], ignore_index=True)
-                              df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
-                              df = df[df["time"] >= now_ist()-timedelta(days=4)].reset_index(drop=True)
-                              it[3] = df
-                          if df is not None and df["time"].max() >= band_candle:
-                              break
-                          time.sleep(2)
-                      if df is None:
-                          continue
-                      signal, last, detail = check(name, df, band_candle)
-                      if last is None:
-                          print(" ", name, "data kam hai")
-                          continue
-                      print(" ", name, ex, last["time"], last["close"], "| signal", bool(signal))
-                      print("   ", detail)
-                      if signal:
-                          sig, entry, sl_level, target, risk, b = signal
-                          key = (name, str(b["time"]), sig)
-                          if key not in bheje_hue and b["time"] + timedelta(minutes=5) > shuru:
-                              bheje_hue.add(key)
-                              tg(f"🚨 {name} ({ex}) BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nEntry: {entry}\nSL level: {sl_level:.2f}\nTarget: {target:.2f}\nRisk: {risk:.2f}\nRSI: {b['rsi']:.1f} | ADX: {b['adx']:.1f}\n+DI: {b['pdi']:.1f} | -DI: {b['mdi']:.1f}")
-                  except Exception as e:
-                      print(name, "error:", e)
-                  time.sleep(0.3)
-          print("Bot band:", now_ist())
-          PY
-          python -u bot.py
+          khatm = sh
