@@ -34,7 +34,6 @@ jobs:
           MCX = ["CRUDEOIL","NATURALGAS","GOLD","SILVER","COPPER","ALUMINIUM","ZINC","LEAD"]
           NSE = [("NIFTY","99926000"),("BANKNIFTY","99926009"),("FINNIFTY","99926037"),("MIDCPNIFTY","99926074")]
           BSE = [("SENSEX","99919000"),("BANKEX","99919012")]
-          CHADHAI = {"CRUDEOIL":3,"NATURALGAS":1,"NIFTY":0,"BANKNIFTY":0,"FINNIFTY":2,"SENSEX":2}
 
           def now():
               return (datetime.now(timezone.utc)+timedelta(hours=5,minutes=30)).replace(tzinfo=None)
@@ -43,16 +42,16 @@ jobs:
               try:
                   r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
                                     data={"chat_id":os.environ["CHAT_ID"],"text":m}, timeout=10)
-                  print("Telegram jawab:", r.status_code, r.text[:200])
+                  print("Telegram jawab:", r.status_code, r.text[:200], flush=True)
               except Exception as e:
-                  print("Telegram error:", e)
+                  print("Telegram error:", e, flush=True)
 
           def login():
               o = SmartConnect(api_key=os.environ["ANGEL_API_KEY"])
               d = o.generateSession(os.environ["ANGEL_CLIENT_ID"], os.environ["ANGEL_PASSWORD"],
                                     pyotp.TOTP(os.environ["ANGEL_TOTP_SECRET"]).now())
               if not d.get("status"): raise Exception(d.get("message"))
-              print(now(), "Login ho gaya")
+              print(now(), "Login ho gaya", flush=True)
               return o
 
           def mcx_tokens():
@@ -77,7 +76,7 @@ jobs:
                       df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
                       return df
                   except Exception as e:
-                      print("Data error:", e); time.sleep(2)
+                      print("Data error:", e, flush=True); time.sleep(2)
               return None
 
           def ind(df):
@@ -87,15 +86,15 @@ jobs:
               d = df["close"].diff()
               g = d.clip(lower=0).ewm(alpha=1/14,adjust=False).mean()
               l = (-d.clip(upper=0)).ewm(alpha=1/14,adjust=False).mean()
-              df["rsi"] = 100-(100/(1+g/l))
+              df["rsi"] = 100-(100/(1+g/l.replace(0,0.0001)))
               up, dn = df["high"].diff(), -df["low"].diff()
               pdm = ((up>dn)&(up>0))*up; mdm = ((dn>up)&(dn>0))*dn
               tr = pd.concat([df["high"]-df["low"],(df["high"]-df["close"].shift()).abs(),
                               (df["low"]-df["close"].shift()).abs()],axis=1).max(axis=1)
-              atr = tr.ewm(alpha=1/14,adjust=False).mean()
+              atr = tr.ewm(alpha=1/14,adjust=False).mean().replace(0,0.0001)
               df["pdi"] = 100*pdm.ewm(alpha=1/14,adjust=False).mean()/atr
               df["mdi"] = 100*mdm.ewm(alpha=1/14,adjust=False).mean()/atr
-              dx = 100*(df["pdi"]-df["mdi"]).abs()/(df["pdi"]+df["mdi"])
+              dx = 100*(df["pdi"]-df["mdi"]).abs()/(df["pdi"]+df["mdi"]).replace(0,0.0001)
               df["adx"] = dx.ewm(alpha=1/14,adjust=False).mean()
               return df
 
@@ -103,18 +102,18 @@ jobs:
               df = raw[raw["time"]<=band].reset_index(drop=True)
               if len(df) < 40: return None, None, ""
               df = ind(df)
-              ch = CHADHAI.get(name,2); amin = 20 if name=="NATURALGAS" else 0
               state = None; signal = None; detail = ""
               for i in range(2,len(df)):
-                  b,p1,p2 = df.iloc[i],df.iloc[i-1],df.iloc[i-2]
+                  b,p1 = df.iloc[i],df.iloc[i-1]
                   if b["time"].date() != p1["time"].date(): state = None
-                  rising = b["adx"]>amin and b["adx"]>p1["adx"]>p2["adx"] and b["adx"]-p2["adx"]>=ch
-                  cok = b["e9"]>b["e26"] and b["rsi"]>60 and b["pdi"]>b["adx"]>b["mdi"] and rising
-                  pok = b["e9"]<b["e26"] and b["rsi"]<40 and b["mdi"]>b["adx"]>b["pdi"] and rising
+                  cok = b["e9"]>b["e26"] and b["rsi"]>60 and b["pdi"]>b["mdi"] and b["adx"]>25
+                  pok = b["e9"]<b["e26"] and b["rsi"]<40 and b["mdi"]>b["pdi"] and b["adx"]>25
                   if i == len(df)-1:
                       detail = (f"EMA {b['e9']:.1f}/{b['e26']:.1f} RSI {b['rsi']:.0f} "
                                 f"+DI {b['pdi']:.0f} ADX {b['adx']:.0f} -DI {b['mdi']:.0f} "
-                                f"chadhai {b['adx']-p2['adx']:.1f}/{ch} CALL {cok} PUT {pok} state {state}")
+                                f"CALL {cok} PUT {pok} state {state}")
+                  if b["time"]+timedelta(minutes=5) <= shuru:
+                      state = None; continue
                   sig = "CALL" if cok and state!="CALL" else "PUT" if pok and state!="PUT" else None
                   if not cok and not pok: state = None
                   if sig:
@@ -123,6 +122,7 @@ jobs:
                           en = b["close"]
                           sl = min(b["low"],p1["low"]) if sig=="CALL" else max(b["high"],p1["high"])
                           risk = abs(en-sl)
+                          if risk <= 0: continue
                           if name=="NATURALGAS":
                               if risk<1 or risk>4: continue
                               sl = sl-0.5*risk if sig=="CALL" else sl+0.5*risk
@@ -133,7 +133,7 @@ jobs:
               return signal, df.iloc[-1], detail
 
           shuru = now(); khatm = shuru+timedelta(hours=5,minutes=50)
-          print("Bot shuru:",shuru,"chalega:",khatm,"tak")
+          print("Bot shuru:",shuru,"chalega:",khatm,"tak", flush=True)
           obj = login(); last_login = now()
           tg(f"Signal bot ON hai ({shuru:%d %b %H:%M})\nNSE/BSE 9-3:30 | MCX 9-11:30")
 
@@ -141,12 +141,12 @@ jobs:
           toks = mcx_tokens()
           for n in MCX:
               if n in toks:
-                  print(n,toks[n][2],"Expiry",toks[n][0]); items.append([n,"MCX",toks[n][1],None])
+                  print(n,toks[n][2],"Expiry",toks[n][0], flush=True); items.append([n,"MCX",toks[n][1],None])
           for n,t in NSE: items.append([n,"NSE",t,None])
           for n,t in BSE: items.append([n,"BSE",t,None])
           for it in items:
               it[3] = candles(obj,it[1],it[2],now()-timedelta(days=3),now())
-              print(it[0],it[1],"data",0 if it[3] is None else len(it[3]))
+              print(it[0],it[1],"data",0 if it[3] is None else len(it[3]), flush=True)
               time.sleep(0.4)
 
           bheje = set(); t0 = now()
@@ -159,10 +159,10 @@ jobs:
               if band <= last_check or t < seema+timedelta(seconds=2):
                   time.sleep(1); continue
               last_check = band
-              print(now(),"Check, candle:",band)
+              print(now(),"Check, candle:",band, flush=True)
               if (now()-last_login).total_seconds() > 3600:
                   try: obj = login(); last_login = now()
-                  except Exception as e: print("Login fail:",e)
+                  except Exception as e: print("Login fail:",e, flush=True)
               for it in items:
                   name,ex,tok,df = it
                   khulna,band_t = ("09:00","23:30") if ex=="MCX" else ("09:00","15:30")
@@ -181,17 +181,17 @@ jobs:
                       if df is None: continue
                       signal,last,detail = check(name,df,band)
                       if last is None: continue
-                      print(" ",name,ex,last["time"],last["close"],"signal",bool(signal))
-                      print("   ",detail)
+                      print(" ",name,ex,last["time"],last["close"],"signal",bool(signal), flush=True)
+                      print("   ",detail, flush=True)
                       if signal:
                           sig,en,sl,tgt,risk,b = signal
                           key = (name,str(b["time"]),sig)
-                          if key not in bheje and b["time"]+timedelta(minutes=5) > shuru:
+                          if key not in bheje:
                               bheje.add(key)
                               tg(f"{name} ({ex}) BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nEntry: {en}\nSL: {sl:.2f}\nTarget: {tgt:.2f}\nRisk: {risk:.2f}\nRSI: {b['rsi']:.0f} ADX: {b['adx']:.0f} +DI: {b['pdi']:.0f} -DI: {b['mdi']:.0f}")
                   except Exception as e:
-                      print(name,"error:",e)
+                      print(name,"error:",e, flush=True)
                   time.sleep(0.3)
-          print("Bot band:",now())
+          print("Bot band:",now(), flush=True)
           PY
           python -u bot.py
