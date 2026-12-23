@@ -107,7 +107,7 @@ jobs:
                   b,p1 = df.iloc[i],df.iloc[i-1]
                   if b["time"].date() != p1["time"].date(): state = None
                   cok = b["e9"]>b["e26"] and b["rsi"]>60 and b["pdi"]>b["adx"]>b["mdi"]
-                  pok = b["e9"]<b["e26"] and b["rsi"]<40 and b["mdi"]>b["mdi"]>b["adx"]>b["pdi"]
+                  pok = b["e9"]<b["e26"] and b["rsi"]<40 and b["mdi"]>b["adx"]>b["pdi"]
                   if i == len(df)-1:
                       detail = (f"EMA {b['e9']:.1f}/{b['e26']:.1f} RSI {b['rsi']:.0f} "
                                 f"+DI {b['pdi']:.0f} ADX {b['adx']:.0f} -DI {b['mdi']:.0f} "
