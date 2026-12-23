@@ -43,7 +43,7 @@ jobs:
               try:
                   r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_TOKEN']}/sendMessage",
                                     data={"chat_id":os.environ["CHAT_ID"],"text":m}, timeout=10)
-                  print("Telegram jawab:", r.status_code, r.text[:200], flush=True)
+                  print("Telegram jawab:", r.status_code, flush=True)
               except Exception as e:
                   print("Telegram error:", e, flush=True)
 
