@@ -69,9 +69,9 @@ jobs:
           def candles(o, ex, tok, start, end):
               p = {"exchange":ex,"symboltoken":tok,"interval":"FIVE_MINUTE",
                    "fromdate":start.strftime("%Y-%m-%d %H:%M"),"todate":end.strftime("%Y-%m-%d %H:%M")}
-              for k in range(4):
+              for k in range(3):
                   try:
-                      time.sleep(2.5)
+                      time.sleep(5)
                       h = o.getCandleData(p)
                       if not h.get("data"): return None
                       df = pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"])
@@ -79,7 +79,7 @@ jobs:
                       return df
                   except Exception as e:
                       print("Data error:", e, flush=True)
-                      time.sleep(3*(k+1))
+                      time.sleep(8)
               return None
 
           def ind(df):
@@ -165,16 +165,16 @@ jobs:
                   khulna,band_t = ("09:00","23:30") if ex=="MCX" else ("09:00","15:30")
                   if not (khulna <= band.strftime("%H:%M") < band_t): continue
                   try:
-                      for _ in range(3):
-                          start = df["time"].max()-timedelta(minutes=10) if df is not None else now()-timedelta(days=3)
-                          naya = candles(obj,ex,tok,start,now())
-                          if naya is not None:
-                              df = naya if df is None else pd.concat([df,naya],ignore_index=True)
-                              df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
-                              df = df[df["time"]>=now()-timedelta(days=4)].reset_index(drop=True)
-                              it[3] = df
-                          if df is not None and df["time"].max() >= band: break
-                          time.sleep(3)
+                      if df is None or df["time"].max() < band:
+                          for _ in range(2):
+                              start = df["time"].max()-timedelta(minutes=10) if df is not None else now()-timedelta(days=3)
+                              naya = candles(obj,ex,tok,start,now())
+                              if naya is not None:
+                                  df = naya if df is None else pd.concat([df,naya],ignore_index=True)
+                                  df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
+                                  df = df[df["time"]>=now()-timedelta(days=4)].reset_index(drop=True)
+                                  it[3] = df
+                              if df is not None and df["time"].max() >= band: break
                       if df is None: continue
                       signal,last,detail = check(name,df,band)
                       if last is None: continue
