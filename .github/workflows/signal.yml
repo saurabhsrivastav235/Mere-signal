@@ -2,10 +2,10 @@ name: Signal
 on:
   workflow_dispatch:
   schedule:
-    - cron: "25 3 * * 1-5"
-    - cron: "10 9 * * 1-5"
-    - cron: "55 14 * * 1-5"
-  
+    - cron: "0 3 * * 1-5"
+    - cron: "40 8 * * 1-5"
+    - cron: "20 14 * * 1-5"
+
 concurrency:
   group: signal
   cancel-in-progress: true
@@ -29,12 +29,13 @@ jobs:
           cat > bot.py << 'PY'
           import os, requests, pyotp, time, json, urllib.request
           import pandas as pd
+          from concurrent.futures import ThreadPoolExecutor
           from datetime import datetime, timedelta, timezone
           from SmartApi import SmartConnect
 
-          MCX = ["CRUDEOIL","NATURALGAS","GOLD","SILVER","COPPER","ALUMINIUM","ZINC","LEAD"]
-          NSE = [("NIFTY","99926000"),("BANKNIFTY","99926009"),("FINNIFTY","99926037"),("MIDCPNIFTY","99926074")]
-          BSE = [("SENSEX","99919000"),("BANKEX","99919012")]
+          MCX = ["CRUDEOIL","NATURALGAS"]
+          NSE = [("NIFTY","99926000")]
+          BSE = [("SENSEX","99919000")]
 
           def now():
               return (datetime.now(timezone.utc)+timedelta(hours=5,minutes=30)).replace(tzinfo=None)
@@ -104,95 +105,101 @@ jobs:
               if len(df) < 40: return None, None, ""
               df = ind(df)
               state = None; signal = None; detail = ""
+              last_sig = {}
               for i in range(2,len(df)):
                   b,p1 = df.iloc[i],df.iloc[i-1]
-                  if b["time"].date() != p1["time"].date(): state = None
-                  cok = b["e9"]>b["e26"] and b["rsi"]>60 and b["pdi"]>b["adx"]>b["mdi"]
-                  pok = b["e9"]<b["e26"] and b["rsi"]<40 and b["mdi"]>b["adx"]>b["pdi"]
+                  if b["time"].date() != p1["time"].date():
+                      state = None; last_sig = {}
+                  cok = b["e9"]>b["e26"] and b["rsi"]>50 and b["pdi"]>b["adx"]>b["mdi"]
+                  pok = b["e9"]<b["e26"] and b["rsi"]<50 and b["mdi"]>b["adx"]>b["pdi"]
                   if i == len(df)-1:
                       detail = (f"EMA {b['e9']:.1f}/{b['e26']:.1f} RSI {b['rsi']:.0f} "
                                 f"+DI {b['pdi']:.0f} ADX {b['adx']:.0f} -DI {b['mdi']:.0f} "
                                 f"CALL {cok} PUT {pok} state {state}")
-                  if b["time"]+timedelta(minutes=5) <= shuru:
-                      state = None; continue
+                  if state=="CALL" and b["e9"]<b["e26"] and b["rsi"]<50: state = None
+                  if state=="PUT" and b["e9"]>b["e26"] and b["rsi"]>50: state = None
                   sig = "CALL" if cok and state!="CALL" else "PUT" if pok and state!="PUT" else None
-                  if not cok and not pok: state = None
                   if sig:
                       state = sig
-                      if i==len(df)-1 and b["time"].date()==now().date():
-                          en = b["close"]
-                          sl = min(b["low"],p1["low"]) if sig=="CALL" else max(b["high"],p1["high"])
-                          risk = abs(en-sl)
-                          if risk <= 0: continue
-                          if name=="NATURALGAS":
-                              if risk<1 or risk>4: continue
-                              sl = sl-0.5*risk if sig=="CALL" else sl+0.5*risk
-                              risk = abs(en-sl); tgt = en+2.5*risk if sig=="CALL" else en-2.5*risk
-                          else:
-                              tgt = en+3*risk if sig=="CALL" else en-3*risk
-                          signal = (sig,en,sl,tgt,risk,b)
+                      if sig in last_sig and b["time"]-last_sig[sig] < timedelta(minutes=45):
+                          continue
+                      last_sig[sig] = b["time"]
+                      if i>=len(df)-2 and b["time"].date()==now().date() and b["time"]+timedelta(minutes=5)>shuru:
+                          signal = (sig,b)
               return signal, df.iloc[-1], detail
 
           shuru = now(); khatm = shuru+timedelta(hours=5,minutes=50)
           print("Bot shuru:",shuru,"chalega:",khatm,"tak", flush=True)
           obj = login(); last_login = now()
-          tg(f"Signal bot ON hai ({shuru:%d %b %H:%M})\nNSE/BSE 9-3:30 | MCX 9-11:30")
+          tg(f"Signal bot ON hai ({shuru:%d %b %H:%M})\nSensex, Nifty, Crude, Natural Gas")
 
           items = []
+          for n,t in BSE: items.append([n,"BSE",t,None])
+          for n,t in NSE: items.append([n,"NSE",t,None])
           toks = mcx_tokens()
           for n in MCX:
               if n in toks:
                   print(n,toks[n][2],"Expiry",toks[n][0], flush=True); items.append([n,"MCX",toks[n][1],None])
-          for n,t in NSE: items.append([n,"NSE",t,None])
-          for n,t in BSE: items.append([n,"BSE",t,None])
-          for it in items:
+
+          def lao(it):
               it[3] = candles(obj,it[1],it[2],now()-timedelta(days=3),now())
               print(it[0],it[1],"data",0 if it[3] is None else len(it[3]), flush=True)
-              time.sleep(0.4)
+              return it
+          with ThreadPoolExecutor(max_workers=4) as ex_pool:
+              list(ex_pool.map(lao, items))
 
-          bheje = set(); t0 = now()
+          bheje = set()
+          t0 = now()
           last_check = t0.replace(minute=t0.minute-t0.minute%5,second=0,microsecond=0)-timedelta(minutes=5)
           while now() < khatm:
               t = now()
               if t.strftime("%H:%M") >= "23:35": break
               seema = t.replace(minute=t.minute-t.minute%5,second=0,microsecond=0)
               band = seema-timedelta(minutes=5)
-              if band <= last_check or t < seema+timedelta(seconds=2):
+              if band <= last_check or t < seema+timedelta(seconds=12):
                   time.sleep(1); continue
               last_check = band
               print(now(),"Check, candle:",band, flush=True)
               if (now()-last_login).total_seconds() > 3600:
                   try: obj = login(); last_login = now()
                   except Exception as e: print("Login fail:",e, flush=True)
+
+              def taza(it):
+                  name,ex,tok,df = it
+                  khulna,band_t = ("09:00","23:30") if ex=="MCX" else ("09:00","15:30")
+                  if not (khulna <= band.strftime("%H:%M") < band_t): return it
+                  for _ in range(4):
+                      start = df["time"].max()-timedelta(minutes=10) if df is not None else now()-timedelta(days=3)
+                      naya = candles(obj,ex,tok,start,now())
+                      if naya is not None:
+                          df = naya if df is None else pd.concat([df,naya],ignore_index=True)
+                          df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
+                          df = df[df["time"]>=now()-timedelta(days=4)].reset_index(drop=True)
+                          it[3] = df
+                      if df is not None and df["time"].max() >= band: break
+                      time.sleep(2)
+                  return it
+              with ThreadPoolExecutor(max_workers=4) as ex_pool:
+                  list(ex_pool.map(taza, items))
+
               for it in items:
                   name,ex,tok,df = it
                   khulna,band_t = ("09:00","23:30") if ex=="MCX" else ("09:00","15:30")
                   if not (khulna <= band.strftime("%H:%M") < band_t): continue
+                  if df is None: continue
                   try:
-                      for _ in range(4):
-                          start = df["time"].max()-timedelta(minutes=10) if df is not None else now()-timedelta(days=3)
-                          naya = candles(obj,ex,tok,start,now())
-                          if naya is not None:
-                              df = naya if df is None else pd.concat([df,naya],ignore_index=True)
-                              df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
-                              df = df[df["time"]>=now()-timedelta(days=4)].reset_index(drop=True)
-                              it[3] = df
-                          if df is not None and df["time"].max() >= band: break
-                          time.sleep(2)
-                      if df is None: continue
                       signal,last,detail = check(name,df,band)
                       if last is None: continue
                       print(" ",name,ex,last["time"],last["close"],"signal",bool(signal), flush=True)
                       print("   ",detail, flush=True)
                       if signal:
-                          sig,en,sl,tgt,risk,b = signal
+                          sig,b = signal
                           key = (name,str(b["time"]),sig)
                           if key not in bheje:
                               bheje.add(key)
-                              tg(f"{name} ({ex}) BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nEntry: {en}\nSL: {sl:.2f}\nTarget: {tgt:.2f}\nRisk: {risk:.2f}\nRSI: {b['rsi']:.0f} ADX: {b['adx']:.0f} +DI: {b['pdi']:.0f} -DI: {b['mdi']:.0f}")
+                              tg(f"{name} ({ex}) BUY {sig} (5min)\nTime: {b['time']:%d %b %H:%M}\nBhaav: {b['close']}\nRSI: {b['rsi']:.0f} ADX: {b['adx']:.0f} +DI: {b['pdi']:.0f} -DI: {b['mdi']:.0f}")
                   except Exception as e:
                       print(name,"error:",e, flush=True)
-                  time.sleep(0.3)
           print("Bot band:",now(), flush=True)
           PY
           python -u bot.py
