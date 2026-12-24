@@ -71,7 +71,7 @@ jobs:
                    "fromdate":start.strftime("%Y-%m-%d %H:%M"),"todate":end.strftime("%Y-%m-%d %H:%M")}
               for k in range(4):
                   try:
-                      time.sleep(1.1)
+                      time.sleep(2.5)
                       h = o.getCandleData(p)
                       if not h.get("data"): return None
                       df = pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"])
