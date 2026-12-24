@@ -29,7 +29,6 @@ jobs:
           cat > bot.py << 'PY'
           import os, requests, pyotp, time, json, urllib.request
           import pandas as pd
-          from concurrent.futures import ThreadPoolExecutor
           from datetime import datetime, timedelta, timezone
           from SmartApi import SmartConnect
 
@@ -70,15 +69,17 @@ jobs:
           def candles(o, ex, tok, start, end):
               p = {"exchange":ex,"symboltoken":tok,"interval":"FIVE_MINUTE",
                    "fromdate":start.strftime("%Y-%m-%d %H:%M"),"todate":end.strftime("%Y-%m-%d %H:%M")}
-              for _ in range(3):
+              for k in range(4):
                   try:
+                      time.sleep(1.1)
                       h = o.getCandleData(p)
                       if not h.get("data"): return None
                       df = pd.DataFrame(h["data"], columns=["time","open","high","low","close","volume"])
                       df["time"] = pd.to_datetime(df["time"]).dt.tz_localize(None)
                       return df
                   except Exception as e:
-                      print("Data error:", e, flush=True); time.sleep(2)
+                      print("Data error:", e, flush=True)
+                      time.sleep(3*(k+1))
               return None
 
           def ind(df):
@@ -110,8 +111,8 @@ jobs:
                   b,p1 = df.iloc[i],df.iloc[i-1]
                   if b["time"].date() != p1["time"].date():
                       state = None; last_sig = {}
-                  cok = b["e9"]>b["e26"] and b["rsi"]>50 and b["pdi"]>b["adx"]>b["mdi"]
-                  pok = b["e9"]<b["e26"] and b["rsi"]<50 and b["mdi"]>b["adx"]>b["pdi"]
+                  cok = b["e9"]>b["e26"] and b["rsi"]>55 and b["pdi"]>b["adx"]>b["mdi"]
+                  pok = b["e9"]<b["e26"] and b["rsi"]<45 and b["mdi"]>b["adx"]>b["pdi"]
                   if i == len(df)-1:
                       detail = (f"EMA {b['e9']:.1f}/{b['e26']:.1f} RSI {b['rsi']:.0f} "
                                 f"+DI {b['pdi']:.0f} ADX {b['adx']:.0f} -DI {b['mdi']:.0f} "
@@ -140,13 +141,9 @@ jobs:
           for n in MCX:
               if n in toks:
                   print(n,toks[n][2],"Expiry",toks[n][0], flush=True); items.append([n,"MCX",toks[n][1],None])
-
-          def lao(it):
+          for it in items:
               it[3] = candles(obj,it[1],it[2],now()-timedelta(days=3),now())
               print(it[0],it[1],"data",0 if it[3] is None else len(it[3]), flush=True)
-              return it
-          with ThreadPoolExecutor(max_workers=4) as ex_pool:
-              list(ex_pool.map(lao, items))
 
           bheje = set()
           t0 = now()
@@ -163,31 +160,22 @@ jobs:
               if (now()-last_login).total_seconds() > 3600:
                   try: obj = login(); last_login = now()
                   except Exception as e: print("Login fail:",e, flush=True)
-
-              def taza(it):
-                  name,ex,tok,df = it
-                  khulna,band_t = ("09:00","23:30") if ex=="MCX" else ("09:00","15:30")
-                  if not (khulna <= band.strftime("%H:%M") < band_t): return it
-                  for _ in range(4):
-                      start = df["time"].max()-timedelta(minutes=10) if df is not None else now()-timedelta(days=3)
-                      naya = candles(obj,ex,tok,start,now())
-                      if naya is not None:
-                          df = naya if df is None else pd.concat([df,naya],ignore_index=True)
-                          df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
-                          df = df[df["time"]>=now()-timedelta(days=4)].reset_index(drop=True)
-                          it[3] = df
-                      if df is not None and df["time"].max() >= band: break
-                      time.sleep(2)
-                  return it
-              with ThreadPoolExecutor(max_workers=4) as ex_pool:
-                  list(ex_pool.map(taza, items))
-
               for it in items:
                   name,ex,tok,df = it
                   khulna,band_t = ("09:00","23:30") if ex=="MCX" else ("09:00","15:30")
                   if not (khulna <= band.strftime("%H:%M") < band_t): continue
-                  if df is None: continue
                   try:
+                      for _ in range(3):
+                          start = df["time"].max()-timedelta(minutes=10) if df is not None else now()-timedelta(days=3)
+                          naya = candles(obj,ex,tok,start,now())
+                          if naya is not None:
+                              df = naya if df is None else pd.concat([df,naya],ignore_index=True)
+                              df = df.drop_duplicates("time").sort_values("time").reset_index(drop=True)
+                              df = df[df["time"]>=now()-timedelta(days=4)].reset_index(drop=True)
+                              it[3] = df
+                          if df is not None and df["time"].max() >= band: break
+                          time.sleep(3)
+                      if df is None: continue
                       signal,last,detail = check(name,df,band)
                       if last is None: continue
                       print(" ",name,ex,last["time"],last["close"],"signal",bool(signal), flush=True)
