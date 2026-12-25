@@ -48,16 +48,22 @@ jobs:
                   print("Telegram error:", e, flush=True)
 
           def login():
-              o = SmartConnect(api_key=os.environ["ANGEL_API_KEY"])
-              d = o.generateSession(os.environ["ANGEL_CLIENT_ID"], os.environ["ANGEL_PASSWORD"],
-                                    pyotp.TOTP(os.environ["ANGEL_TOTP_SECRET"]).now())
-              if not d.get("status"): raise Exception(d.get("message"))
-              print(now(), "Login ho gaya", flush=True)
-              return o
+              for k in range(10):
+                  try:
+                      o = SmartConnect(api_key=os.environ["ANGEL_API_KEY"], timeout=30)
+                      d = o.generateSession(os.environ["ANGEL_CLIENT_ID"], os.environ["ANGEL_PASSWORD"],
+                                            pyotp.TOTP(os.environ["ANGEL_TOTP_SECRET"]).now())
+                      if not d.get("status"): raise Exception(d.get("message"))
+                      print(now(), "Login ho gaya", flush=True)
+                      return o
+                  except Exception as e:
+                      print(now(), "Login fail, koshish", k+1, ":", e, flush=True)
+                      if k == 9: raise
+                      time.sleep(30)
 
           def mcx_tokens():
               u = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-              data = json.loads(urllib.request.urlopen(u).read().decode())
+              data = json.loads(urllib.request.urlopen(u, timeout=30).read().decode())
               best = {}
               for r in data:
                   if r["exch_seg"]=="MCX" and r["name"] in MCX and r["instrumenttype"]=="FUTCOM":
